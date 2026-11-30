@@ -59,6 +59,14 @@ on:
         options:
           - 'false'
           - 'true'
+      gcp_geo:
+        description: 'Which GCP egress region to use (br=Brazil, us=USA Ashburn)'
+        required: true
+        default: 'br'
+        type: choice
+        options:
+          - 'br'
+          - 'us'
 
 env:
   SESSION_DURATION: ${{ github.event.inputs.duration }}
@@ -232,7 +240,8 @@ jobs:
           GCP_PROXY_USER: ${{ github.event.inputs.gcp_egress == 'true' && secrets.GCP_PROXY_USER || '' }}
           GCP_PROXY_PASS: ${{ github.event.inputs.gcp_egress == 'true' && secrets.GCP_PROXY_PASS || '' }}
           WG_CLIENT_SLOTS_B64: ${{ github.event.inputs.gcp_egress == 'true' && secrets.WG_CLIENT_SLOTS_B64 || '' }}
-          WG_SERVER_PUBLIC_KEY: ${{ github.event.inputs.gcp_egress == 'true' && secrets.WG_SERVER_PUBLIC_KEY || '' }}
+          WG_SERVER_PUBLIC_KEY: ${{ github.event.inputs.gcp_egress == 'true' && (github.event.inputs.gcp_geo == 'us' && secrets.US_WG_SERVER_PUBLIC_KEY || secrets.WG_SERVER_PUBLIC_KEY) || '' }}
+          WG_ENDPOINT: ${{ github.event.inputs.gcp_geo == 'us' && '34.48.237.167' || '' }}
           SOCKS5_HOST: ${{ secrets.SOCKS5_HOST || '' }}
           SOCKS5_PORT: ${{ secrets.SOCKS5_PORT || '' }}
           SOCKS5_USER: ${{ secrets.SOCKS5_USER || '' }}

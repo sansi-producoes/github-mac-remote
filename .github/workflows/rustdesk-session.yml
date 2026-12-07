@@ -374,7 +374,7 @@ jobs:
           fi
           if [ "${{ env.OPENWRT_ENABLED }}" = "true" ]; then
             echo "🧭 OpenWrt exit: ${{ env.OPENWRT_EGRESS_IP }} via ${{ env.OPENWRT_PROXY }}"
-            echo "   Safari/Chrome use the system HTTP proxy automatically."
+            echo "   Browser-only proxy: set http://${{ env.OPENWRT_PROXY }} inside BlackBird (macOS system proxy OFF)."
           fi
           if [ "${{ env.IP_IS_DUPLICATE }}" = "true" ]; then
             echo "⚠️  WARNING: This IP was previously used!"

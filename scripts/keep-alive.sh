@@ -20,7 +20,7 @@ ensure_rustdesk() {
     if ! pgrep -if "RustDesk.app/Contents/MacOS/rustdesk" >/dev/null 2>&1; then
         echo ""
         echo "🔄 RustDesk died — respawning at $(date '+%H:%M:%S')"
-        open -a RustDesk 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
+        open -a /Applications/RustDesk.app 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
         sleep 5
         if pgrep -if "RustDesk.app/Contents/MacOS/rustdesk" >/dev/null 2>&1; then
             echo "🔄 RustDesk respawned OK"

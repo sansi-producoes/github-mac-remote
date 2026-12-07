@@ -146,14 +146,13 @@ sudo sqlite3 /Library/Application\ Support/com.apple.TCC/TCC.db \
     "INSERT OR REPLACE INTO access VALUES('kTCCServiceScreenCapture','com.rustdesk.RustDesk',0,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$(date +%s));" 2>/dev/null || \
     echo "⚠️ Could not set screen capture permissions (expected on VM)"
 
-# Start RustDesk FIRST, before trying to set password
+# Start RustDesk via LaunchServices FIRST, before trying to set password
 echo "🚀 Starting RustDesk..."
 
-/Applications/RustDesk.app/Contents/MacOS/rustdesk &
-RUSTDESK_PID=$!
+open -a /Applications/RustDesk.app 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk &
 
-echo "   Waiting for RustDesk to initialize (PID: $RUSTDESK_PID)..."
-for _r in $(seq 1 10); do
+echo "   Waiting for RustDesk to initialize..."
+for _r in $(seq 1 12); do
     pgrep -if "RustDesk" > /dev/null && break
     sleep 1
 done
@@ -161,9 +160,9 @@ done
 if pgrep -if "RustDesk" > /dev/null; then
     echo "   ✅ RustDesk is running"
 else
-    echo "   ⚠️ RustDesk not detected, trying alternative launch..."
-    open -a RustDesk
-    sleep 3
+    echo "   ⚠️ RustDesk not detected, launching direct binary..."
+    /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
+    sleep 5
 fi
 
 echo "🔑 Setting up password..."
@@ -171,7 +170,7 @@ echo "🔑 Setting up password..."
 RUSTDESK_CLI="/Applications/RustDesk.app/Contents/MacOS/rustdesk"
 if [ -f "${RUSTDESK_CLI}" ]; then
     RUSTDESK_ID=""
-    for _id_try in $(seq 1 8); do
+    for _id_try in $(seq 1 10); do
         RUSTDESK_ID=$("${RUSTDESK_CLI}" --get-id 2>/dev/null || echo "")
         [ -n "${RUSTDESK_ID}" ] && break
         sleep 1
@@ -192,8 +191,15 @@ if [ -f "${RUSTDESK_CLI}" ]; then
         echo "   ✅ Password command executed"
         PASSWORD_SET=true
     fi
-    
+
+    # Restore ownership in case sudo --password created root-owned state files, then relaunch clean via GUI
+    sudo chown -R "$(id -un)":staff "${RUSTDESK_CONFIG_DIR}" 2>/dev/null || true
+    killall RustDesk rustdesk 2>/dev/null || true
     sleep 2
+    open -a /Applications/RustDesk.app 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
+
+    echo "   Waiting for RustDesk relay registration (rs-ny.rustdesk.com)..."
+    sleep 8
     echo ""
     echo "   📂 Checking config directory structure..."
     ls -la "${RUSTDESK_CONFIG_DIR}/" 2>/dev/null || echo "   Config dir not accessible"
@@ -232,10 +238,10 @@ if pgrep -if "RustDesk" > /dev/null; then
 else
     echo ""
     echo "⚠️ RustDesk process not found. Trying to launch RustDesk again..."
-    open -a RustDesk
-    sleep 3
+    open -a /Applications/RustDesk.app
+    sleep 5
     
-    if pgrep -f "RustDesk" > /dev/null; then
+    if pgrep -if "RustDesk" > /dev/null; then
         echo "✅ RustDesk is now running!"
     else
         echo "❌ Could not start RustDesk."

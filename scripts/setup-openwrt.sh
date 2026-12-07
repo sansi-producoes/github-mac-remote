@@ -1092,25 +1092,40 @@ sudo pfctl -a "com.apple/openwrt_stealth" -f "$PF_CONF" >/dev/null 2>&1 || true
 sudo pfctl -f /etc/pf.conf >/dev/null 2>&1 || true
 (cat /etc/pf.conf 2>/dev/null; echo ""; cat "$PF_CONF") | sudo pfctl -ef - >/dev/null 2>&1 || true
 
-echo -e "${BLUE}🖥  Applying macOS HTTP/HTTPS proxy (GUI apps only)...${NC}"
-BYPASS="127.0.0.1 localhost *.local github.com *.github.com *.githubusercontent.com *.actions.githubusercontent.com rustdesk.com *.rustdesk.com apple.com *.apple.com icloud.com *.icloud.com mzstatic.com *.mzstatic.com"
-networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | while IFS= read -r svc; do
-    case "$svc" in
-        \***) continue ;;
-    esac
-    [ -z "$svc" ] && continue
-    networksetup -setwebproxy "$svc" 127.0.0.1 "$HTTP_HOSTPORT" off >/dev/null 2>&1
-    networksetup -setsecurewebproxy "$svc" 127.0.0.1 "$HTTP_HOSTPORT" off >/dev/null 2>&1
-    networksetup -setwebproxystate "$svc" on >/dev/null 2>&1
-    networksetup -setsecurewebproxystate "$svc" on >/dev/null 2>&1
-    # Disable IPv6 on host service to prevent direct AAAA bypass
-    networksetup -setv6off "$svc" >/dev/null 2>&1 || true
-    # Do not enable system SOCKS: RustDesk and the runner can pick it up.
-    networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1
-    # shellcheck disable=SC2086
-    networksetup -setproxybypassdomains "$svc" $BYPASS >/dev/null 2>&1
-    echo "   proxy on: $svc"
-done
+SYSTEM_PROXY="${SYSTEM_PROXY:-false}"
+if [ "$SYSTEM_PROXY" = "true" ]; then
+    echo -e "${BLUE}🖥  Applying macOS HTTP/HTTPS proxy (SYSTEM_PROXY=true)...${NC}"
+    BYPASS="127.0.0.1 localhost *.local github.com *.github.com *.githubusercontent.com *.actions.githubusercontent.com rustdesk.com *.rustdesk.com apple.com *.apple.com icloud.com *.icloud.com mzstatic.com *.mzstatic.com"
+    networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | while IFS= read -r svc; do
+        case "$svc" in
+            \***) continue ;;
+        esac
+        [ -z "$svc" ] && continue
+        networksetup -setwebproxy "$svc" 127.0.0.1 "$HTTP_HOSTPORT" off >/dev/null 2>&1
+        networksetup -setsecurewebproxy "$svc" 127.0.0.1 "$HTTP_HOSTPORT" off >/dev/null 2>&1
+        networksetup -setwebproxystate "$svc" on >/dev/null 2>&1
+        networksetup -setsecurewebproxystate "$svc" on >/dev/null 2>&1
+        # Disable IPv6 on host service to prevent direct AAAA bypass
+        networksetup -setv6off "$svc" >/dev/null 2>&1 || true
+        # Do not enable system SOCKS: RustDesk and the runner can pick it up.
+        networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1
+        # shellcheck disable=SC2086
+        networksetup -setproxybypassdomains "$svc" $BYPASS >/dev/null 2>&1
+        echo "   proxy on: $svc"
+    done
+else
+    echo -e "${BLUE}🖥  Browser-only proxy mode: leaving macOS system proxy OFF (use http://127.0.0.1:${HTTP_HOSTPORT} in BlackBird)...${NC}"
+    networksetup -listallnetworkservices 2>/dev/null | tail -n +2 | while IFS= read -r svc; do
+        case "$svc" in
+            \***) continue ;;
+        esac
+        [ -z "$svc" ] && continue
+        networksetup -setwebproxystate "$svc" off >/dev/null 2>&1 || true
+        networksetup -setsecurewebproxystate "$svc" off >/dev/null 2>&1 || true
+        networksetup -setsocksfirewallproxystate "$svc" off >/dev/null 2>&1 || true
+        networksetup -setv6off "$svc" >/dev/null 2>&1 || true
+    done
+fi
 
 if [ -n "${GITHUB_ENV:-}" ]; then
     {

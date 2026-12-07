@@ -17,12 +17,12 @@ END_TIME=$((START_TIME + DURATION_SECONDS))
 # RustDesk watchdog: the remote user gets frozen out when the host app dies.
 # Each keep-alive cycle checks the process and respawns it if it crashed.
 ensure_rustdesk() {
-    if ! pgrep -f "RustDesk.app/Contents/MacOS/RustDesk" >/dev/null 2>&1; then
+    if ! pgrep -if "RustDesk.app/Contents/MacOS/rustdesk" >/dev/null 2>&1; then
         echo ""
         echo "🔄 RustDesk died — respawning at $(date '+%H:%M:%S')"
         open -a RustDesk 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
         sleep 5
-        if pgrep -f "RustDesk.app/Contents/MacOS/RustDesk" >/dev/null 2>&1; then
+        if pgrep -if "RustDesk.app/Contents/MacOS/rustdesk" >/dev/null 2>&1; then
             echo "🔄 RustDesk respawned OK"
         else
             echo "⚠️ RustDesk respawn attempt failed"

@@ -59,7 +59,8 @@ jobs:
                   -f runner_size=standard \
                   -f unique_ip=false \
                   -f openwrt_exit=true \
-                  -f gcp_egress=true
+                  -f gcp_egress=true \
+                  -f gcp_geo=${{ vars.GCP_GEO || 'br' }}
                 i=$((i+1))
                 sleep 4
               done

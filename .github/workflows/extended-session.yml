@@ -65,6 +65,14 @@ on:
         options:
           - 'false'
           - 'true'
+      gcp_geo:
+        description: 'Which GCP egress region to use (br=Brazil, us=USA Ashburn)'
+        required: true
+        default: 'br'
+        type: choice
+        options:
+          - 'br'
+          - 'us'
       current_chain:
         description: 'Current chain number (internal use)'
         required: false
@@ -93,6 +101,15 @@ jobs:
           key: ip-history-${{ github.repository_owner }}
           restore-keys: |
             ip-history-
+
+      - name: ⚡ Restore Infra & OpenWrt Cache
+        id: infra-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/cache
+          key: infra-${{ runner.os }}-${{ runner.arch }}-owrt24.10.0-rd1.3.7-v2
+          restore-keys: |
+            infra-${{ runner.os }}-${{ runner.arch }}-
 
       - name: 🌐 Detect and Track IP
         run: |
@@ -184,6 +201,11 @@ jobs:
           chmod +x scripts/install-parsec.sh
           ./scripts/install-parsec.sh
 
+      - name: 🔐 Install BlackBird Browser (anti-detect, preinstalled)
+        run: |
+          chmod +x scripts/setup-blackbird.sh
+          ./scripts/setup-blackbird.sh
+
       - name: 🦀 Setup RustDesk
         run: |
           chmod +x scripts/setup-rustdesk.sh
@@ -199,24 +221,26 @@ jobs:
           
           export RUSTDESK_PASSWORD
           ./scripts/setup-rustdesk.sh
-          
-          # Wait for RustDesk to register
-          sleep 10
 
       - name: 🔑 Get RustDesk ID
         run: |
-          sleep 5
-          
+          if [ -n "${RUSTDESK_ID:-}" ] && [ "${RUSTDESK_ID}" != "Check_Logs" ]; then
+            echo "✅ RustDesk ID (ready): ${RUSTDESK_ID}"
+            exit 0
+          fi
+
           RUSTDESK_CLI="/Applications/RustDesk.app/Contents/MacOS/rustdesk"
-          
           if [ -f "$RUSTDESK_CLI" ]; then
-            RUSTDESK_ID=$("$RUSTDESK_CLI" --get-id 2>/dev/null || echo "")
-            
+            RUSTDESK_ID=""
+            for _i in $(seq 1 8); do
+              RUSTDESK_ID=$("$RUSTDESK_CLI" --get-id 2>/dev/null || echo "")
+              [ -n "$RUSTDESK_ID" ] && break
+              sleep 1
+            done
             if [ -z "$RUSTDESK_ID" ]; then
               CONFIG_DIR="$HOME/Library/Application Support/RustDesk"
               RUSTDESK_ID=$(cat "${CONFIG_DIR}/id" 2>/dev/null || echo "")
             fi
-            
             if [ -n "$RUSTDESK_ID" ]; then
               echo "RUSTDESK_ID=${RUSTDESK_ID}" >> $GITHUB_ENV
               echo "✅ RustDesk ID: ${RUSTDESK_ID}"
@@ -241,7 +265,8 @@ jobs:
           GCP_PROXY_USER: ${{ github.event.inputs.gcp_egress == 'true' && secrets.GCP_PROXY_USER || '' }}
           GCP_PROXY_PASS: ${{ github.event.inputs.gcp_egress == 'true' && secrets.GCP_PROXY_PASS || '' }}
           WG_CLIENT_SLOTS_B64: ${{ github.event.inputs.gcp_egress == 'true' && secrets.WG_CLIENT_SLOTS_B64 || '' }}
-          WG_SERVER_PUBLIC_KEY: ${{ github.event.inputs.gcp_egress == 'true' && secrets.WG_SERVER_PUBLIC_KEY || '' }}
+          WG_SERVER_PUBLIC_KEY: ${{ github.event.inputs.gcp_egress == 'true' && (github.event.inputs.gcp_geo == 'us' && secrets.US_WG_SERVER_PUBLIC_KEY || secrets.WG_SERVER_PUBLIC_KEY) || '' }}
+          WG_ENDPOINT: ${{ github.event.inputs.gcp_geo == 'us' && (vars.US_WG_ENDPOINT || secrets.US_WG_ENDPOINT || '34.48.237.167') || '' }}
           SOCKS5_HOST: ${{ secrets.SOCKS5_HOST || '' }}
           SOCKS5_PORT: ${{ secrets.SOCKS5_PORT || '' }}
           SOCKS5_USER: ${{ secrets.SOCKS5_USER || '' }}
@@ -249,6 +274,13 @@ jobs:
         run: |
           chmod +x scripts/setup-openwrt.sh
           ./scripts/setup-openwrt.sh
+
+      - name: 💾 Save Infra & OpenWrt Cache
+        if: github.event.inputs.openwrt_exit == 'true' && steps.infra-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/cache
+          key: infra-${{ runner.os }}-${{ runner.arch }}-owrt24.10.0-rd1.3.7-v2
 
       - name: 🛡️ Audit Stealth & Anti-Fingerprint (Trinity L4 + WunderDNS)
         if: github.event.inputs.openwrt_exit == 'true'
@@ -413,6 +445,13 @@ jobs:
               echo "⏰ Session time expired."
               break
             fi
+
+            if ! pgrep -if "RustDesk.app/Contents/MacOS/rustdesk" >/dev/null 2>&1; then
+              echo ""
+              echo "🔄 RustDesk died — respawning at $(date '+%H:%M:%S')"
+              open -a RustDesk 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
+              sleep 5
+            fi
             
             # Trigger next chain 2 minutes before end
             if [ $ELAPSED -ge $CHAIN_TRIGGER_TIME ] && [ "$triggered_chain" = false ]; then
@@ -437,6 +476,7 @@ jobs:
                   -f unique_ip=${{ github.event.inputs.unique_ip }} \
                   -f openwrt_exit=${{ github.event.inputs.openwrt_exit }} \
                   -f gcp_egress=${{ github.event.inputs.gcp_egress }} \
+                  -f gcp_geo=${{ github.event.inputs.gcp_geo }} \
                   -f current_chain=${NEXT_CHAIN}
                 
                 triggered_chain=true

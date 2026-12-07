@@ -27,8 +27,9 @@ SOCKS_HOSTPORT="${SOCKS_HOSTPORT:-11080}"
 HTTP_GUESTPORT=3128
 SOCKS_GUESTPORT=1080
 
-mkdir -p "$BUILD"
+mkdir -p "$BUILD" "$BUILD/cache"
 ROOT="$PWD"
+CACHE_DIR="$BUILD/cache"
 IMG="$BUILD/openwrt.img"
 SSH_KEY="$BUILD/ssh_key"
 SERIAL_LOG="$BUILD/qemu-serial.log"
@@ -85,6 +86,9 @@ echo -e "${BLUE}📦 Installing QEMU + e2fsprogs (Homebrew)...${NC}"
 if ! command -v brew >/dev/null 2>&1; then
     fail_handler "Homebrew is not available on this runner"
 fi
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_INSTALL_CLEANUP=1
+export HOMEBREW_NO_ENV_HINTS=1
 brew list qemu >/dev/null 2>&1 || brew install qemu
 brew list e2fsprogs >/dev/null 2>&1 || brew install e2fsprogs
 
@@ -111,12 +115,16 @@ if [ -z "$FW" ]; then
     fail_handler "UEFI firmware $FW_NAME not found"
 fi
 
-IMG_GZ="$BUILD/openwrt-${OPENWRT_VERSION}-${OPENWRT_PROFILE}.img.gz"
+IMG_GZ="$CACHE_DIR/openwrt-${OPENWRT_VERSION}-${OPENWRT_PROFILE}.img.gz"
+IPK_CACHE_TAR="$CACHE_DIR/opkg-cache-${OPENWRT_VERSION}-${OPENWRT_PROFILE}.tar.gz"
 IMG_URL="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${OPENWRT_TARGET_PATH}/openwrt-${OPENWRT_VERSION}-${OPENWRT_PROFILE}-ext4-combined-efi.img.gz"
 
-echo -e "${BLUE}📥 Downloading OpenWrt ${OPENWRT_VERSION} (${OPENWRT_PROFILE})...${NC}"
+echo -e "${BLUE}📥 Checking OpenWrt ${OPENWRT_VERSION} (${OPENWRT_PROFILE}) image cache...${NC}"
 if [ ! -s "$IMG_GZ" ]; then
+    echo -e "${BLUE}   Downloading from downloads.openwrt.org...${NC}"
     curl -fL --retry 3 --retry-delay 2 -o "$IMG_GZ" "$IMG_URL" || fail_handler "failed to download OpenWrt image"
+else
+    echo -e "${GREEN}   ✅ Using cached OpenWrt image: ${IMG_GZ}${NC}"
 fi
 
 echo -e "${BLUE}📂 Decompressing image...${NC}"
@@ -276,6 +284,12 @@ inject_file "$BLACKLIST" "/etc/modprobe.d/00-gha-virt-blacklist.conf" 0100644
 inject_file "$NETWORK_CFG" "/etc/config/network" 0100644
 inject_file "$DROPBEAR_CFG" "/etc/config/dropbear" 0100644
 
+if [ -s "$IPK_CACHE_TAR" ]; then
+    dfs "mkdir /root" >/dev/null 2>&1 || true
+    inject_file "$IPK_CACHE_TAR" "/root/opkg-cache.tar.gz" 0100644
+    echo -e "${GREEN}   ✅ Injected cached opkg packages into rootfs${NC}"
+fi
+
 VERIFY="$("$DEBUGFS" -R "cat /etc/config/network" "$ROOTFS" 2>/dev/null)"
 if ! echo "$VERIFY" | grep -q "option proto 'dhcp'"; then
     echo "$VERIFY"
@@ -339,7 +353,7 @@ fi
 SSH_OPTS="-i $SSH_KEY -p $SSH_HOSTPORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
 echo -e "${BLUE}⏳ Waiting for OpenWrt SSH (up to ~8 minutes on TCG)...${NC}"
 READY=0
-for i in $(seq 1 96); do
+for i in $(seq 1 110); do
     if ssh $SSH_OPTS root@127.0.0.1 "echo READY" 2>/dev/null | grep -q READY; then
         READY=1
         echo -e "${GREEN}✅ OpenWrt is reachable over SSH${NC}"
@@ -347,12 +361,16 @@ for i in $(seq 1 96); do
     fi
     if [ $((i % 12)) -eq 0 ]; then
         echo ""
-        echo -e "${YELLOW}   still waiting ($i/96). last serial:${NC}"
+        echo -e "${YELLOW}   still waiting ($i/110). last serial:${NC}"
         tail -n 8 "$SERIAL_LOG" 2>/dev/null || true
     else
-        printf "\r   waiting... %s/96" "$i"
+        printf "\r   waiting... %s/110" "$i"
     fi
-    sleep 5
+    if [ "$i" -le 15 ]; then
+        sleep 2
+    else
+        sleep 5
+    fi
 done
 echo ""
 if [ "$READY" != "1" ]; then
@@ -364,8 +382,35 @@ fi
 echo -e "${BLUE}📦 Provisioning OpenWrt packages + Trinity TCP tuning + WunderDNS...${NC}"
 ssh $SSH_OPTS root@127.0.0.1 'ash -s' <<'REMOTE'
 set +e
-opkg update
-opkg install tinyproxy microsocks wireguard-tools kmod-wireguard python3-light ip-full
+PKGS="tinyproxy microsocks wireguard-tools kmod-wireguard python3-light ip-full"
+mkdir -p /tmp/opkg-cache/ipks /tmp/opkg-cache/lists
+
+USED_OFFLINE_CACHE=0
+if [ -s /root/opkg-cache.tar.gz ]; then
+    echo "Installing OpenWrt packages from offline opkg cache..."
+    mkdir -p /var/opkg-lists
+    if tar -xzf /root/opkg-cache.tar.gz -C /tmp/opkg-cache 2>/dev/null && \
+       [ -d /tmp/opkg-cache/lists ] && [ -d /tmp/opkg-cache/ipks ]; then
+        cp -f /tmp/opkg-cache/lists/* /var/opkg-lists/ 2>/dev/null || true
+        if opkg --cache /tmp/opkg-cache/ipks install $PKGS && \
+           command -v tinyproxy >/dev/null 2>&1 && \
+           command -v wg >/dev/null 2>&1 && \
+           command -v python3 >/dev/null 2>&1 && \
+           ip -V >/dev/null 2>&1; then
+            USED_OFFLINE_CACHE=1
+            echo "Offline opkg cache install succeeded."
+        fi
+    fi
+    rm -f /root/opkg-cache.tar.gz
+fi
+
+if [ "$USED_OFFLINE_CACHE" != "1" ]; then
+    rm -rf /tmp/opkg-cache/ipks/* /tmp/opkg-cache/lists/*
+    opkg update
+    opkg --cache /tmp/opkg-cache/ipks install $PKGS
+    cp -f /var/opkg-lists/* /tmp/opkg-cache/lists/ 2>/dev/null || true
+    echo "CACHE_POPULATED=1" > /tmp/opkg-cache/populated
+fi
 
 # --- TRINITY L4 TCP STACK TUNING ---
 # Forces the Linux TCP state machine to natively select WScale=6 and Window=65535
@@ -381,6 +426,7 @@ net.ipv4.tcp_window_scaling=1
 net.ipv4.tcp_timestamps=1
 net.ipv4.tcp_sack=1
 net.ipv4.tcp_ecn=0
+net.ipv4.tcp_slow_start_after_idle=0
 net.ipv4.tcp_keepalive_time=60
 net.ipv4.tcp_keepalive_intvl=15
 net.ipv4.tcp_keepalive_probes=4
@@ -706,6 +752,17 @@ fi
 /etc/init.d/firewall reload
 REMOTE
 
+if [ ! -s "$IPK_CACHE_TAR" ] || ssh $SSH_OPTS root@127.0.0.1 "[ -f /tmp/opkg-cache/populated ]" 2>/dev/null; then
+    echo -e "${BLUE}💾 Exporting offline opkg package cache for future sessions...${NC}"
+    if ssh $SSH_OPTS root@127.0.0.1 "tar -czf - -C /tmp/opkg-cache ipks lists 2>/dev/null" > "${IPK_CACHE_TAR}.tmp" && [ -s "${IPK_CACHE_TAR}.tmp" ]; then
+        mv -f "${IPK_CACHE_TAR}.tmp" "$IPK_CACHE_TAR"
+        echo -e "${GREEN}   ✅ Saved opkg cache: ${IPK_CACHE_TAR}${NC}"
+    else
+        rm -f "${IPK_CACHE_TAR}.tmp"
+    fi
+fi
+ssh $SSH_OPTS root@127.0.0.1 "rm -rf /tmp/opkg-cache" 2>/dev/null || true
+
 WG_ENDPOINT="${WG_ENDPOINT:-35.215.247.149}"
 WG_ENDPOINT_PORT="${WG_ENDPOINT_PORT:-51820}"
 WG_CLIENT_SLOTS_B64="${WG_CLIENT_SLOTS_B64:-}"
@@ -762,8 +819,12 @@ while [ $i -lt $SLOTS_N ]; do
     wg set wg0 private-key /tmp/wg.key
     ip address add "10.66.0.$((K + 1))/24" dev wg0 2>/dev/null
     ip link set up dev wg0
-    sleep 3
-    HS=$(wg show wg0 latest-handshakes | awk '{print $2}')
+    HS=""
+    for _h in 1 2 3; do
+        sleep 1
+        HS=$(wg show wg0 latest-handshakes | awk '{print $2}')
+        [ -n "$HS" ] && [ "$HS" -gt 0 ] && break
+    done
     if [ -n "$HS" ] && [ "$HS" -gt 0 ]; then
         GOT=$K
         break
@@ -780,7 +841,6 @@ echo "WG_SLOT=$GOT"
 
 OLD_GW=$(ip route | awk '/default/ {print $3; exit}')
 ip route replace "${WG_ENDPOINT}/32" via "$OLD_GW"
-sleep 2
 if ! wg show wg0 2>/dev/null | grep -q 'listening port'; then
     echo WG_IFACE_FAIL
     exit 1
@@ -803,27 +863,41 @@ nft add rule inet mssclamp output tcp flags syn / syn,rst tcp option maxseg size
 nft add rule inet mssclamp forward tcp flags syn / syn,rst tcp option maxseg size set 1360
 
 # Start WunderDNS Hunter ONLY when chaining through an upstream SOCKS5 proxy.
-# In pure Cloud WireGuard mode, direct dnsmasq -> 8.8.8.8/8.8.4.4 over wg0 hits the
-# exact same regional Google POP without RFC1918 probe timeouts or TCP-DNS overhead.
+# In pure Cloud WireGuard mode, prefer a local recursive Unbound resolver on
+# the WireGuard gateway (10.66.0.1:53) when present so DNS egress matches the
+# tunnel IP; otherwise fall back to 8.8.8.8/8.8.4.4 over wg0.
 killall python3 2>/dev/null || true
+WG_LOCAL_DNS=0
 if [ -n "$SOCKS5_HOST" ]; then
+    rm -f /tmp/wunderdns.state
     SOCKS5_HOST="$SOCKS5_HOST" SOCKS5_PORT="$SOCKS5_PORT" SOCKS5_USER="$SOCKS5_USER" SOCKS5_PASS="$SOCKS5_PASS" \
         nohup /usr/bin/wunderdns.py >/var/log/wunderdns.log 2>&1 &
-    sleep 3
+    for _w in 1 2 3; do
+        [ -s /tmp/wunderdns.state ] && break
+        sleep 1
+    done
+elif python3 -c 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(1.2); s.sendto(b"\x13\x37\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x05apple\x03com\x00\x00\x01\x00\x01",("10.66.0.1",53)); d,_=s.recvfrom(512); assert len(d)>=12 and (d[3]&15)==0' 2>/dev/null; then
+    WG_LOCAL_DNS=1
+    echo "wg-local-unbound:10.66.0.1" > /tmp/wunderdns.state
 else
     echo "direct-wg-dns:8.8.8.8" > /tmp/wunderdns.state
 fi
 
 # Configure dnsmasq with 10,000-entry RAM cache, filter-aaaa=1 (no IPv6 leak),
-# and WunderDNS local bridge (127.0.0.1#5353) + Google POP fallback.
+# and WunderDNS local bridge (127.0.0.1#5353), WG gateway Unbound, or Google POP fallback.
 uci set dhcp.@dnsmasq[0].noresolv='1'
 uci set dhcp.@dnsmasq[0].cachesize='10000'
 uci set dhcp.@dnsmasq[0].min_cache_ttl='300'
 uci set dhcp.@dnsmasq[0].filter_aaaa='1'
 uci -q delete dhcp.@dnsmasq[0].server
 if [ -n "$SOCKS5_HOST" ] && pgrep -f wunderdns.py >/dev/null 2>&1; then
+    uci -q delete dhcp.@dnsmasq[0].all_servers || true
     uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353'
+elif [ "$WG_LOCAL_DNS" = "1" ]; then
+    uci -q delete dhcp.@dnsmasq[0].all_servers || true
+    uci add_list dhcp.@dnsmasq[0].server='10.66.0.1'
 else
+    uci set dhcp.@dnsmasq[0].all_servers='1'
     uci add_list dhcp.@dnsmasq[0].server='8.8.8.8'
     uci add_list dhcp.@dnsmasq[0].server='8.8.4.4'
 fi
@@ -997,6 +1071,7 @@ for dom in com.apple.Safari com.apple.Safari.SandboxBroker NSGlobalDomain; do
     defaults write "$dom" IncludeDevelopMenu -bool true 2>/dev/null || true
     defaults write "$dom" WebKitDeveloperExtrasEnabledPreferenceKey -bool true 2>/dev/null || true
 done
+killall cfprefsd 2>/dev/null || true
 
 # --- BLOCK QUIC (UDP/443) & WEBRTC STUN LEAKS ON MACOS HOST ---
 echo -e "${BLUE}🛡️  Hardening macOS Browser Policies & pfctl Firewall against UDP/QUIC/WebRTC leaks...${NC}"

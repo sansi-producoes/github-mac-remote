@@ -29,13 +29,20 @@ else
     RUSTDESK_ARCH="aarch64"
 fi
 
-# Download RustDesk for the correct architecture
+# Download RustDesk for the correct architecture (or reuse cache)
 echo "📦 Downloading RustDesk for ${RUSTDESK_ARCH}..."
-RUSTDESK_DMG="/tmp/rustdesk.dmg"
+CACHE_DIR="${BUILD_DIR:-build}/cache"
+mkdir -p "${CACHE_DIR}"
+RUSTDESK_DMG="${CACHE_DIR}/rustdesk-${RUSTDESK_VERSION}-${RUSTDESK_ARCH}.dmg"
 RUSTDESK_URL="https://github.com/rustdesk/rustdesk/releases/download/${RUSTDESK_VERSION}/rustdesk-${RUSTDESK_VERSION}-${RUSTDESK_ARCH}.dmg"
 
-echo "   URL: ${RUSTDESK_URL}"
-curl -L "${RUSTDESK_URL}" -o "${RUSTDESK_DMG}" --progress-bar
+CACHED_SIZE=$(stat -f%z "${RUSTDESK_DMG}" 2>/dev/null || stat --printf="%s" "${RUSTDESK_DMG}" 2>/dev/null || echo "0")
+if [ "${CACHED_SIZE}" -ge 1000000 ]; then
+    echo "   ✅ Using cached RustDesk DMG (${CACHED_SIZE} bytes)"
+else
+    echo "   URL: ${RUSTDESK_URL}"
+    curl -fL --retry 3 --retry-delay 2 "${RUSTDESK_URL}" -o "${RUSTDESK_DMG}" --progress-bar
+fi
 
 # Verify download
 FILE_SIZE=$(stat -f%z "${RUSTDESK_DMG}" 2>/dev/null || stat --printf="%s" "${RUSTDESK_DMG}" 2>/dev/null || echo "0")
@@ -146,21 +153,29 @@ echo "🚀 Starting RustDesk..."
 RUSTDESK_PID=$!
 
 echo "   Waiting for RustDesk to initialize (PID: $RUSTDESK_PID)..."
-sleep 10
+for _r in $(seq 1 10); do
+    pgrep -if "RustDesk" > /dev/null && break
+    sleep 1
+done
 
-if pgrep -f "RustDesk" > /dev/null; then
+if pgrep -if "RustDesk" > /dev/null; then
     echo "   ✅ RustDesk is running"
 else
     echo "   ⚠️ RustDesk not detected, trying alternative launch..."
     open -a RustDesk
-    sleep 5
+    sleep 3
 fi
 
 echo "🔑 Setting up password..."
 
 RUSTDESK_CLI="/Applications/RustDesk.app/Contents/MacOS/rustdesk"
 if [ -f "${RUSTDESK_CLI}" ]; then
-    RUSTDESK_ID=$("${RUSTDESK_CLI}" --get-id 2>/dev/null || echo "")
+    RUSTDESK_ID=""
+    for _id_try in $(seq 1 8); do
+        RUSTDESK_ID=$("${RUSTDESK_CLI}" --get-id 2>/dev/null || echo "")
+        [ -n "${RUSTDESK_ID}" ] && break
+        sleep 1
+    done
     
     if [ -n "${RUSTDESK_ID}" ]; then
         echo "RUSTDESK_ID=${RUSTDESK_ID}" >> $GITHUB_ENV
@@ -178,16 +193,15 @@ if [ -f "${RUSTDESK_CLI}" ]; then
         PASSWORD_SET=true
     fi
     
-    sleep 3
+    sleep 2
     echo ""
     echo "   📂 Checking config directory structure..."
     ls -la "${RUSTDESK_CONFIG_DIR}/" 2>/dev/null || echo "   Config dir not accessible"
 fi
 
-sleep 5
 echo "🔍 Checking RustDesk status..."
 
-if pgrep -f "RustDesk" > /dev/null; then
+if pgrep -if "RustDesk" > /dev/null; then
     echo ""
     echo "✅ RustDesk process is running!"
     echo ""

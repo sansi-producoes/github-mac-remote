@@ -427,6 +427,9 @@ jobs:
           CHAIN_TRIGGER_TIME=$((DURATION_SECONDS - 120)) # 2 minutes before end
           START_TIME=$(date +%s)
           END_TIME=$((START_TIME + DURATION_SECONDS))
+
+          sudo pmset -a sleep 0 displaysleep 0 disksleep 0 standby 0 autopoweroff 0 powernap 0 >/dev/null 2>&1 || true
+          caffeinate -dimsu -w $$ >/dev/null 2>&1 &
           
           echo "⏱️  Keep-alive started"
           echo "   Duration: ${DURATION_HOURS} hour(s)"
@@ -449,7 +452,7 @@ jobs:
             if ! pgrep -if "RustDesk.app/Contents/MacOS/rustdesk" >/dev/null 2>&1; then
               echo ""
               echo "🔄 RustDesk died — respawning at $(date '+%H:%M:%S')"
-              open -a RustDesk 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
+              nohup /Applications/RustDesk.app/Contents/MacOS/rustdesk >/tmp/rustdesk.log 2>&1 &
               sleep 5
             fi
             

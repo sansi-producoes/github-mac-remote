@@ -146,22 +146,21 @@ sudo sqlite3 /Library/Application\ Support/com.apple.TCC/TCC.db \
     "INSERT OR REPLACE INTO access VALUES('kTCCServiceScreenCapture','com.rustdesk.RustDesk',0,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$(date +%s));" 2>/dev/null || \
     echo "⚠️ Could not set screen capture permissions (expected on VM)"
 
-# Start RustDesk via LaunchServices FIRST, before trying to set password
+# Start RustDesk directly via binary FIRST (inherits runner TCC / ScreenCapture context; do NOT use `open -a` / LaunchServices)
 echo "🚀 Starting RustDesk..."
 
-open -a /Applications/RustDesk.app 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk &
+xattr -dr com.apple.quarantine /Applications/RustDesk.app 2>/dev/null || true
+nohup /Applications/RustDesk.app/Contents/MacOS/rustdesk >/tmp/rustdesk.log 2>&1 &
+RUSTDESK_PID=$!
 
-echo "   Waiting for RustDesk to initialize..."
-for _r in $(seq 1 12); do
-    pgrep -if "RustDesk" > /dev/null && break
-    sleep 1
-done
+echo "   Waiting for RustDesk to initialize (PID: $RUSTDESK_PID)..."
+sleep 10
 
 if pgrep -if "RustDesk" > /dev/null; then
     echo "   ✅ RustDesk is running"
 else
-    echo "   ⚠️ RustDesk not detected, launching direct binary..."
-    /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
+    echo "   ⚠️ RustDesk not detected, retrying direct binary launch..."
+    nohup /Applications/RustDesk.app/Contents/MacOS/rustdesk >/tmp/rustdesk.log 2>&1 &
     sleep 5
 fi
 
@@ -192,12 +191,7 @@ if [ -f "${RUSTDESK_CLI}" ]; then
         PASSWORD_SET=true
     fi
 
-    # Restore ownership in case sudo --password created root-owned state files, then relaunch clean via GUI
     sudo chown -R "$(id -un)":staff "${RUSTDESK_CONFIG_DIR}" 2>/dev/null || true
-    killall RustDesk rustdesk 2>/dev/null || true
-    sleep 2
-    open -a /Applications/RustDesk.app 2>/dev/null || /Applications/RustDesk.app/Contents/MacOS/rustdesk >/dev/null 2>&1 &
-
     echo "   Waiting for RustDesk relay registration (rs-ny.rustdesk.com)..."
     sleep 8
     echo ""
@@ -237,9 +231,9 @@ if pgrep -if "RustDesk" > /dev/null; then
     netstat -an | grep -E ":(21115|21116|21117|21118)" || echo "   RustDesk ports not yet listening (normal during startup)"
 else
     echo ""
-    echo "⚠️ RustDesk process not found. Trying to launch RustDesk again..."
-    open -a /Applications/RustDesk.app
-    sleep 5
+    echo "⚠️ RustDesk process not found. Retrying direct binary launch..."
+    nohup /Applications/RustDesk.app/Contents/MacOS/rustdesk >/tmp/rustdesk.log 2>&1 &
+    sleep 6
     
     if pgrep -if "RustDesk" > /dev/null; then
         echo "✅ RustDesk is now running!"
